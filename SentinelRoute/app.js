@@ -38,6 +38,7 @@
     let map, tileLayer;
     let currentData = null;
     let originCoords = null;
+    let latestRun = 0;
     let mapLayers = [];  // track all added layers for cleanup
 
     // High-risk country codes (known for bulletproof hosting, cybercrime origins)
@@ -76,45 +77,18 @@
         ).addTo(map);
     }
 
-    // ─────────── Get User's Origin Location ───────────
-    async function getOriginLocation() {
+    // ─────────── Visitor's Approximate Location ───────────
+    // Estimated from the visitor's IP address, so the browser never has to ask for permission.
+    // Returns null when it is unknown. The next investigation then tries again.
+    async function getOrigin() {
+        if (originCoords) return originCoords;
         try {
-            // Try browser geolocation first
-            if (navigator.geolocation) {
-                return new Promise((resolve) => {
-                    navigator.geolocation.getCurrentPosition(
-                        (pos) => {
-                            originCoords = {
-                                lat: pos.coords.latitude,
-                                lon: pos.coords.longitude,
-                                city: 'Your Location',
-                                country: ''
-                            };
-                            resolve(originCoords);
-                        },
-                        async () => {
-                            // Fallback to IP-based
-                            originCoords = await getOriginViaIP();
-                            resolve(originCoords);
-                        },
-                        { timeout: 5000 }
-                    );
-                });
-            }
-            originCoords = await getOriginViaIP();
-        } catch {
-            originCoords = { lat: 0, lon: 0, city: 'Unknown', country: '' };
+            const { lat, lon, city, country } = await NetLookup.locateVisitor();
+            originCoords = { lat, lon, city, country };
+        } catch (err) {
+            console.warn('[Sentinel Route] Visitor location unavailable', err);
         }
-    }
-
-    async function getOriginViaIP() {
-        try {
-            const res = await fetch('http://ip-api.com/json/?fields=lat,lon,city,country');
-            const data = await res.json();
-            return { lat: data.lat, lon: data.lon, city: data.city || 'Unknown', country: data.country || '' };
-        } catch {
-            return { lat: 0, lon: 0, city: 'Unknown', country: '' };
-        }
+        return originCoords;
     }
 
     // ─────────── Haversine Distance ───────────
@@ -164,22 +138,17 @@
             }
         }
 
-        // Proxy / VPN detection from API
-        if (data.proxy) {
+        // Known Tor, VPN or proxy address
+        if (data.anonymityTags?.length > 0) {
             score += 30;
-            reasons.push('Proxy/VPN detected');
+            reasons.push(`Listed by Shodan as: ${data.anonymityTags.join(', ')}`);
         }
         if (data.hosting) {
             score += 15;
             reasons.push('Hosting/Data center IP');
         }
 
-        // Mobile network (slightly less risky for investigations)
-        if (data.mobile) {
-            score -= 5;
-        }
-
-        score = Math.max(0, Math.min(100, score));
+        score = Math.min(100, score);
 
         let level, cls;
         if (score <= 20)      { level = 'LOW';      cls = 'low'; }
@@ -301,35 +270,52 @@
         mapLayers = [];
     }
 
+    // ─────────── Network Labels ───────────
+    function networkLabel(type) {
+        const labels = {
+            hosting: '🏢 Data Center',
+            isp: '🏠 Internet Provider',
+            education: '🎓 Education',
+            business: '💼 Business',
+            government: '🏛️ Government'
+        };
+        return labels[type] || 'Unknown';
+    }
+
+    function anonymityLabel(tags) {
+        if (!tags) return 'Could not check';
+        return tags.length > 0 ? `Yes (${tags.join(', ')})` : 'Not listed';
+    }
+
     // ─────────── Render Intel Panel ───────────
     function renderIntel(data, risk) {
         const flag = countryFlag(data.countryCode);
-        const typeGuess = data.hosting ? '🏢 Data Center' : data.mobile ? '📱 Mobile' : '🏠 Residential';
 
         intelBody.innerHTML = `
             <div class="intel-group" style="animation-delay: 0s">
                 <div class="intel-group-title">Location Data</div>
-                <div class="intel-row"><span class="intel-key">IP Address</span><span class="intel-val highlight">${data.query || '—'}</span></div>
-                <div class="intel-row"><span class="intel-key">Country</span><span class="intel-val"><span class="country-flag">${flag}</span> ${data.country || '—'}</span></div>
-                <div class="intel-row"><span class="intel-key">Region</span><span class="intel-val">${data.regionName || '—'}</span></div>
-                <div class="intel-row"><span class="intel-key">City</span><span class="intel-val">${data.city || '—'}</span></div>
-                <div class="intel-row"><span class="intel-key">Timezone</span><span class="intel-val">${data.timezone || '—'}</span></div>
-                <div class="intel-row"><span class="intel-key">Coordinates</span><span class="intel-val">${data.lat?.toFixed(4)}, ${data.lon?.toFixed(4)}</span></div>
-                <div class="intel-row"><span class="intel-key">ZIP</span><span class="intel-val">${data.zip || '—'}</span></div>
+                <div class="intel-row"><span class="intel-key">IP Address</span><span class="intel-val highlight">${escapeHTML(data.query || '—')}</span></div>
+                <div class="intel-row"><span class="intel-key">Country</span><span class="intel-val"><span class="country-flag">${flag}</span> ${escapeHTML(data.country || '—')}</span></div>
+                <div class="intel-row"><span class="intel-key">Region</span><span class="intel-val">${escapeHTML(data.regionName || '—')}</span></div>
+                <div class="intel-row"><span class="intel-key">City</span><span class="intel-val">${escapeHTML(data.city || '—')}</span></div>
+                <div class="intel-row"><span class="intel-key">Timezone</span><span class="intel-val">${escapeHTML(data.timezone || '—')}</span></div>
+                <div class="intel-row"><span class="intel-key">Coordinates</span><span class="intel-val">${data.lat.toFixed(4)}, ${data.lon.toFixed(4)}</span></div>
+                <div class="intel-row"><span class="intel-key">ZIP</span><span class="intel-val">${escapeHTML(data.zip || '—')}</span></div>
             </div>
             <div class="intel-group" style="animation-delay: 0.1s">
                 <div class="intel-group-title">Infrastructure</div>
-                <div class="intel-row"><span class="intel-key">ISP</span><span class="intel-val">${data.isp || '—'}</span></div>
-                <div class="intel-row"><span class="intel-key">Organization</span><span class="intel-val">${data.org || '—'}</span></div>
-                <div class="intel-row"><span class="intel-key">ASN</span><span class="intel-val highlight">${data.as || '—'}</span></div>
-                <div class="intel-row"><span class="intel-key">Type</span><span class="intel-val">${typeGuess}</span></div>
+                <div class="intel-row"><span class="intel-key">ISP</span><span class="intel-val">${escapeHTML(data.isp || '—')}</span></div>
+                <div class="intel-row"><span class="intel-key">Organization</span><span class="intel-val">${escapeHTML(data.org || '—')}</span></div>
+                <div class="intel-row"><span class="intel-key">ASN</span><span class="intel-val highlight">${escapeHTML(data.as || '—')}</span></div>
+                <div class="intel-row"><span class="intel-key">Type</span><span class="intel-val">${networkLabel(data.networkType)}</span></div>
+                <div class="intel-row"><span class="intel-key">Tor/VPN/Proxy</span><span class="intel-val">${escapeHTML(anonymityLabel(data.anonymityTags))}</span></div>
             </div>
             <div class="intel-group" style="animation-delay: 0.2s">
                 <div class="intel-group-title">Risk Analysis</div>
                 <div class="intel-row"><span class="intel-key">Threat Score</span><span class="intel-val ${risk.cls}">${risk.score}/100</span></div>
                 <div class="intel-row"><span class="intel-key">Level</span><span class="intel-val ${risk.cls}">${risk.level}</span></div>
-                ${risk.reasons.map(r => `<div class="intel-row"><span class="intel-key">⚠</span><span class="intel-val danger">${r}</span></div>`).join('')}
-                ${risk.reasons.length === 0 ? '<div class="intel-row"><span class="intel-key">✓</span><span class="intel-val highlight">No threats detected</span></div>' : ''}
+                ${risk.reasons.map(r => `<div class="intel-row"><span class="intel-key">⚠</span><span class="intel-val danger">${escapeHTML(r)}</span></div>`).join('')}
+                ${risk.reasons.length === 0 ? '<div class="intel-row"><span class="intel-key">✓</span><span class="intel-val highlight">No warning signs found</span></div>' : ''}
             </div>
         `;
     }
@@ -342,7 +328,7 @@
                 <div class="hop-item" style="animation-delay: ${hop.num * 0.06}s">
                     <div class="hop-node ${hop.type}">${hop.num}</div>
                     <div class="hop-details">
-                        <div class="hop-label">${hop.label}</div>
+                        <div class="hop-label">${escapeHTML(hop.label)}</div>
                         <div class="hop-meta">${hop.ip}</div>
                         <div class="hop-latency ${latCls}">${hop.latency}ms</div>
                     </div>
@@ -398,103 +384,92 @@
         setTimeout(() => el.remove(), duration + 500);
     }
 
-    // ─────────── Resolve Domain → IP ───────────
-    async function resolveInput(input) {
-        const trimmed = input.trim();
-        if (!trimmed) throw new Error('Empty input');
-
-        // Check if it's already an IP
-        const ipRegex = /^(\d{1,3}\.){3}\d{1,3}$/;
-        if (ipRegex.test(trimmed)) return trimmed;
-
-        // Treat as domain — the API can resolve it
-        return trimmed;
-    }
-
     // ─────────── Main Investigation ───────────
     async function investigate(query) {
+        const run = ++latestRun;
+        const isOutdated = () => run !== latestRun; // a newer search or a reset has started
         setStatus('RESOLVING…', 'active');
-        toast('Initiating investigation…', 'info');
 
         try {
-            const target = await resolveInput(query);
-
+            const target = NetLookup.parseTarget(query);
+            toast('Initiating investigation…', 'info');
             setStatus('FETCHING INTEL…', 'active');
 
-            const res = await fetch(`http://ip-api.com/json/${encodeURIComponent(target)}?fields=status,message,country,countryCode,region,regionName,city,zip,lat,lon,timezone,isp,org,as,asname,query,mobile,proxy,hosting`);
-            if (!res.ok) throw new Error(`API Error: ${res.status}`);
+            const [data, origin] = await Promise.all([NetLookup.lookup(target), getOrigin()]);
+            if (isOutdated()) return;
 
-            const data = await res.json();
-            if (data.status === 'fail') throw new Error(data.message || 'Lookup failed');
-
-            currentData = data;
-
-            // Risk assessment
             const risk = assessRisk(data);
-
-            // Ensure we have origin
-            if (!originCoords) await getOriginLocation();
-
-            // Distance (Haversine)
-            const distance = haversineDistance(originCoords.lat, originCoords.lon, data.lat, data.lon);
-
-            // Generate traceroute hops
-            const hops = generateHops(originCoords, data, distance);
-
-            setStatus('RENDERING…', 'active');
-
-            // Clear the previous investigation
-            clearMapLayers();
+            currentData = data;
             TLSInspector.clear();
-
-            // Draw route
-            drawRouteArc(hops);
-
-            // Origin marker
-            createPulseMarker(originCoords.lat, originCoords.lon, 'origin',
-                `<b>ORIGIN</b><br>${originCoords.city}${originCoords.country ? ', ' + originCoords.country : ''}`
-            );
-
-            // Target marker
-            createPulseMarker(data.lat, data.lon, 'target',
-                `<b>TARGET</b><br>${data.query}<br>${data.city}, ${data.country}<br>ISP: ${data.isp}`
-            ).openPopup();
-
-            // Fly to target
-            map.flyTo([data.lat, data.lon], 6, { duration: 2 });
-
-            // Update panels
-            renderIntel(data, risk);
-            renderRoute(hops);
-            updateMetrics(distance, hops);
-            updateRiskMeter(risk);
-
-            // Enable export buttons
-            btnExportJSON.disabled = false;
-            btnExportTXT.disabled = false;
-
+            showTarget(data, risk);
+            showRoute(origin, data);
             setStatus('LIVE', 'active');
             toast('Investigation complete', 'success');
+            if (data.isLimited) toast('The main location service is busy, so the network type is unknown and the score may be too low', 'info');
 
             // ── TLS Certificate Inspection (domains only) ──
             let tlsCert = null;
-            if (TLSInspector.isDomain(query)) {
+            if (target.kind === 'domain') {
                 setStatus('TLS SCAN…', 'active');
-                tlsCert = await TLSInspector.fetchCertificate(query);
+                tlsCert = await TLSInspector.fetchCertificate(target.value);
+                if (isOutdated()) return;
                 setStatus('LIVE', 'active');
             }
 
             // ── AI Investigator auto-analysis ──
             await AIInvestigator.onInvestigationComplete(data, risk, tlsCert);
-
         } catch (err) {
+            if (isOutdated()) return;
             setStatus('ERROR', 'error');
             toast(err.message || 'Investigation failed', 'error');
             console.error('[Sentinel Route]', err);
         }
     }
 
+    function showTarget(data, risk) {
+        clearMapLayers();
+        createPulseMarker(data.lat, data.lon, 'target',
+            `<b>TARGET</b><br>${escapeHTML(data.query)}<br>${escapeHTML(data.city)}, ${escapeHTML(data.country)}<br>ISP: ${escapeHTML(data.isp)}`
+        ).openPopup();
+        map.flyTo([data.lat, data.lon], 6, { duration: 2 });
+
+        renderIntel(data, risk);
+        updateRiskMeter(risk);
+        btnExportJSON.disabled = false;
+        btnExportTXT.disabled = false;
+    }
+
+    function showRoute(origin, data) {
+        if (!origin) {
+            resetRoute('Your own location is unknown, so there is no route to draw');
+            return;
+        }
+        const distance = haversineDistance(origin.lat, origin.lon, data.lat, data.lon);
+        const hops = generateHops(origin, data, distance);
+        drawRouteArc(hops);
+        createPulseMarker(origin.lat, origin.lon, 'origin',
+            `<b>ORIGIN</b><br>${escapeHTML(origin.city)}, ${escapeHTML(origin.country)}`);
+        renderRoute(hops);
+        updateMetrics(distance, hops);
+    }
+
+    function resetRoute(message) {
+        routeBody.innerHTML = `
+            <div class="intel-placeholder">
+                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.15)" stroke-width="1"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                <p>${message}</p>
+            </div>`;
+        valDistance.textContent = '—';
+        valLatency.textContent = '—';
+        valLatency.style.color = '';
+        valHops.textContent = '—';
+    }
+
     // ─────────── Export Functions ───────────
+    function reportName() {
+        return `sentinel_report_${currentData.query.replaceAll(':', '-')}`; // IPv6 colons are not allowed in Windows file names
+    }
+
     function exportJSON() {
         if (!currentData) return;
         const risk = assessRisk(currentData);
@@ -515,9 +490,9 @@
                 isp: currentData.isp,
                 org: currentData.org,
                 asn: currentData.as,
-                mobile: currentData.mobile || false,
-                proxy: currentData.proxy || false,
-                hosting: currentData.hosting || false
+                type: currentData.networkType,
+                hosting: currentData.hosting,
+                anonymityTags: currentData.anonymityTags
             },
             risk: {
                 score: risk.score,
@@ -532,7 +507,7 @@
             distance_km: originCoords ? Math.round(haversineDistance(originCoords.lat, originCoords.lon, currentData.lat, currentData.lon)) : null
         };
 
-        downloadBlob(JSON.stringify(report, null, 2), `sentinel_report_${currentData.query}.json`, 'application/json');
+        downloadBlob(JSON.stringify(report, null, 2), `${reportName()}.json`, 'application/json');
         toast('JSON report exported', 'success');
     }
 
@@ -559,15 +534,14 @@
             `  ISP           : ${currentData.isp}`,
             `  Organization  : ${currentData.org}`,
             `  ASN           : ${currentData.as}`,
-            `  Mobile        : ${currentData.mobile ? 'Yes' : 'No'}`,
-            `  Proxy/VPN     : ${currentData.proxy ? 'Yes' : 'No'}`,
+            `  Tor/VPN/Proxy : ${anonymityLabel(currentData.anonymityTags)}`,
             `  Hosting/DC    : ${currentData.hosting ? 'Yes' : 'No'}`,
             '',
             '── RISK ASSESSMENT ──',
             `  Threat Score  : ${risk.score}/100`,
             `  Threat Level  : ${risk.level}`,
             ...risk.reasons.map(r => `  ⚠ ${r}`),
-            risk.reasons.length === 0 ? '  ✓ No threats detected' : '',
+            risk.reasons.length === 0 ? '  ✓ No warning signs found' : '',
             '',
             '── DISTANCE ──',
             `  Distance      : ${dist} km`,
@@ -577,7 +551,7 @@
             '═══════════════════════════════════════════════════'
         ];
 
-        downloadBlob(lines.join('\n'), `sentinel_report_${currentData.query}.txt`, 'text/plain');
+        downloadBlob(lines.join('\n'), `${reportName()}.txt`, 'text/plain');
         toast('TXT report exported', 'success');
     }
 
@@ -595,6 +569,7 @@
 
     // ─────────── Clear / Reset ───────────
     function clearInvestigation() {
+        latestRun++;
         currentData = null;
         clearMapLayers();
         map.flyTo([20, 0], 3, { duration: 1.5 });
@@ -604,20 +579,12 @@
                 <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.15)" stroke-width="1"><circle cx="12" cy="12" r="10"/><path d="M12 8v4l3 3"/></svg>
                 <p>Awaiting target input…</p>
             </div>`;
-        routeBody.innerHTML = `
-            <div class="intel-placeholder">
-                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.15)" stroke-width="1"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-                <p>No route data yet</p>
-            </div>`;
+        resetRoute('No route data yet');
 
         riskFill.style.width = '0%';
         riskFill.className = 'risk-fill';
         riskTag.textContent = '—';
         riskTag.className = 'risk-tag';
-        valDistance.textContent = '—';
-        valLatency.textContent = '—';
-        valLatency.style.color = '';
-        valHops.textContent = '—';
 
         btnExportJSON.disabled = true;
         btnExportTXT.disabled = true;
@@ -686,9 +653,8 @@
     });
 
     // ─────────── Boot Sequence ───────────
-    async function boot() {
+    function boot() {
         initMap();
-        await getOriginLocation();
 
         // Hide loading overlay after a brief display
         setTimeout(() => {

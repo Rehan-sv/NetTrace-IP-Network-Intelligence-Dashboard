@@ -981,26 +981,43 @@ html, body {
     :root { --panel-width: 290px; }
     .ai-panel { width: 320px; }
 }
+/* Phones and tablets: one scrolling page, with the map on top and the panels below it */
 @media (max-width: 900px) {
-    .hud-panel { display: none; }
-    .search-wrapper { max-width: 40vw; }
-    .metrics-section { gap: 14px; }
-    .ai-panel { width: 300px; }
-}
-@media (max-width: 600px) {
-    #top-bar { padding: 0 12px; }
-    .brand { display: none; }
-    .search-wrapper { max-width: 50vw; }
+    html, body { height: auto; overflow: visible; }
+    body {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        min-height: 100vh;
+        padding-top: var(--top-height);
+    }
+    #top-bar { padding: 0 12px; gap: 12px; }
+    .search-wrapper { flex: 1; min-width: 0; max-width: none; }
+    #search-input { min-width: 0; font-size: 16px; } /* smaller text makes iPhones zoom in */
+    #search-btn { flex-shrink: 0; }
+    #map { position: relative; inset: auto; height: 42vh; flex-shrink: 0; }
+    .hud-panel, .ai-panel {
+        position: static;
+        width: auto;
+        max-height: none;
+        margin: 0 12px;
+    }
+    .ai-panel.hidden { display: none; }
+    #panel-left  { order: 1; }
+    .ai-panel    { order: 2; }
+    #panel-right { order: 3; }
+    #bottom-bar  { order: 4; }
+    .ai-chat-body { max-height: 50vh; }
+    #ai-chat-input { min-width: 0; font-size: 16px; }
     #bottom-bar {
+        position: static;
         flex-wrap: wrap;
         height: auto;
-        padding: 10px 12px;
-        gap: 10px;
+        margin-top: auto;
+        padding: 14px 12px;
     }
+}
+@media (max-width: 600px) {
+    .brand, .ai-toggle-label { display: none; }
     .metrics-section { order: -1; width: 100%; justify-content: space-around; }
-    .ai-panel {
-        width: calc(100vw - 32px);
-        right: 16px;
-    }
-    .ai-toggle-label { display: none; }
 }

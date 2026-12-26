@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="Sentinel Route — OSINT Investigation Dashboard for IP/Domain geolocation, traceroute visualization, TLS inspection, and AI-powered forensic analysis.">
+    <meta name="description" content="Look up any IP address or domain: location, network owner, TLS certificate and an explained risk score, on a live map. Free, with no sign-up.">
     <title>Sentinel Route — OSINT Investigation Dashboard</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='45' fill='none' stroke='%2300ffaa' stroke-width='5' stroke-dasharray='18 9'/><circle cx='50' cy='50' r='28' fill='none' stroke='%2300aaff' stroke-width='3'/><circle cx='50' cy='50' r='8' fill='%2300ffaa'/></svg>">
 
@@ -13,8 +13,8 @@
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 
     <!-- Leaflet.js -->
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 
     <!-- Stylesheet -->
     <link rel="stylesheet" href="style.css">
@@ -214,6 +214,7 @@
     <div id="toast-container"></div>
 
     <!-- Modules -->
+    <script src="lookup.js"></script>
     <script src="modules.js"></script>
     <!-- App Script -->
     <script src="app.js"></script>

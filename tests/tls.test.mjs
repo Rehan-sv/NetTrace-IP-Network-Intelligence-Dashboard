@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const source = readFileSync(new URL('../SentinelRoute/modules.js', import.meta.url), 'utf8');
-const TLSInspector = vm.runInNewContext(`${source}\nTLSInspector;`, {});
+const { TLSInspector, AIInvestigator } = vm.runInNewContext(`${source}\n({ TLSInspector, AIInvestigator });`, {});
 
 const NOW = new Date('2026-06-01T00:00:00Z');
 const certificate = (changes = {}) => ({
@@ -58,6 +58,7 @@ test('reports a missing expiry date', () => {
 });
 
 test('escapes HTML placed in a certificate', () => {
-    const text = TLSInspector.describe(check({ issued_by: '<img src=x onerror=alert(1)>' }));
+    const sentence = TLSInspector.describe(check({ issued_by: '<img src=x onerror=alert(1)>' }));
+    const text = AIInvestigator.formatMessage(sentence);
     assert.ok(!text.includes('<img'));
 });

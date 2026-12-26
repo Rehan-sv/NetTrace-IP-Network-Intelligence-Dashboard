@@ -2,6 +2,12 @@
    ║  SENTINEL ROUTE — AI Investigator & TLS Inspector Modules   ║
    ╚══════════════════════════════════════════════════════════════╝ */
 
+// Text from outside services (certificate names, network owners) must never be treated as HTML
+function escapeHTML(value) {
+    const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+    return String(value ?? '').replace(/[&<>"']/g, (char) => entities[char]);
+}
+
 // ─────────── TLS / SSL Certificate Inspector ───────────
 const TLSInspector = (() => {
     const CERTIFICATE_API = 'https://networkcalc.com/api/security/certificate/';
@@ -17,18 +23,6 @@ const TLSInspector = (() => {
 
     let cachedCert = null;
     let latestRequest = 0;
-
-    function isDomain(input) {
-        const domainRegex = /^(?!:\/\/)([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}$/;
-        const ipRegex = /^(\d{1,3}\.){3}\d{1,3}$/;
-        return domainRegex.test(input.trim()) && !ipRegex.test(input.trim());
-    }
-
-    // Names inside a certificate are chosen by whoever made it, so never trust them as HTML.
-    function escapeHTML(value) {
-        const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-        return String(value ?? '').replace(/[&<>"']/g, (char) => entities[char]);
-    }
 
     function nameMatches(name, domain) {
         const pattern = name.toLowerCase();
@@ -57,8 +51,7 @@ const TLSInspector = (() => {
         return data.certificate;
     }
 
-    async function fetchCertificate(input) {
-        const domain = input.trim();
+    async function fetchCertificate(domain) {
         const request = ++latestRequest;
         const tlsSection = document.getElementById('tls-section');
         const tlsBody = document.getElementById('tls-body');
@@ -161,19 +154,19 @@ const TLSInspector = (() => {
 
     // One plain sentence for the Investigator chat
     function describe(cert) {
-        const issuer = escapeHTML(cert.issuer);
-        if (cert.status === 'error') return `🚨 The TLS certificate has a problem: **${escapeHTML(cert.problem)}**. Issuer: ${issuer}.`;
-        if (cert.status === 'warning') return `⚠️ The TLS certificate expires in **${cert.daysLeft} days**. Issuer: ${issuer}.`;
-        return `The TLS certificate is **valid**, issued by **${issuer}**, and expires on ${cert.expiration} (${cert.daysLeft} days left).`;
+        if (cert.status === 'error') return `🚨 The TLS certificate has a problem: **${cert.problem}**. Issuer: ${cert.issuer}.`;
+        if (cert.status === 'warning') return `⚠️ The TLS certificate expires in **${cert.daysLeft} days**. Issuer: ${cert.issuer}.`;
+        return `The TLS certificate is **valid**, issued by **${cert.issuer}**, and expires on ${cert.expiration} (${cert.daysLeft} days left).`;
     }
 
-    return { isDomain, fetchCertificate, parseCertificate, describe, getCachedCert, clear };
+    return { fetchCertificate, parseCertificate, describe, getCachedCert, clear };
 })();
 
 
 // ─────────── AI Investigation Assistant ───────────
 const AIInvestigator = (() => {
     const chatBody = () => document.getElementById('ai-chat-body');
+    let latestAnalysis = 0;
     let investigationContext = null;
 
     // Known cloud/hosting providers for classification
@@ -202,13 +195,12 @@ const AIInvestigator = (() => {
         /bsnl/i, /tata\b/i, /t-mobile|tmobile/i, /sprint/i,
     ];
 
-    function classifyInfrastructure(isp, org, hosting, mobile) {
+    function classifyInfrastructure(isp, org, hosting) {
         const combined = `${isp} ${org}`.toLowerCase();
         for (const cp of CLOUD_PROVIDERS) {
             if (cp.pattern.test(combined)) return { type: 'cloud', provider: cp.name };
         }
         if (hosting) return { type: 'datacenter', provider: org || isp };
-        if (mobile) return { type: 'mobile', provider: isp };
         for (const re of ISP_RESIDENTIAL) {
             if (re.test(combined)) return { type: 'residential', provider: isp };
         }
@@ -218,8 +210,14 @@ const AIInvestigator = (() => {
         return { type: 'isp', provider: isp };
     }
 
+    function describeAnonymity(tags) {
+        if (!tags) return 'The Tor/VPN check could not be completed for this IP.';
+        if (tags.length === 0) return 'Shodan does not list this IP as Tor, VPN or proxy. Many VPNs are never listed, so this is not proof.';
+        return `Shodan lists this IP as **${tags.join(', ')}**. The true origin of its traffic may be hidden.`;
+    }
+
     function generateAnalysis(data, risk, tlsCert) {
-        const infra = classifyInfrastructure(data.isp, data.org, data.hosting, data.mobile);
+        const infra = classifyInfrastructure(data.isp, data.org, data.hosting);
         const parts = [];
 
         // Infrastructure ownership
@@ -228,17 +226,15 @@ const AIInvestigator = (() => {
             parts.push(`This IP (${data.query}) belongs to **${infra.provider}** cloud infrastructure located in **${data.city}, ${data.country}**. As a cloud data center network, this address likely hosts websites, APIs, VPN endpoints, or containerized services.`);
         } else if (infra.type === 'datacenter') {
             parts.push(`This IP (${data.query}) is registered to **${infra.provider}** — a data center/hosting provider in **${data.city}, ${data.country}**. The server likely hosts web services, mail servers, or application backends.`);
-        } else if (infra.type === 'mobile') {
-            parts.push(`This IP (${data.query}) belongs to mobile carrier **${infra.provider}** in **${data.city}, ${data.country}**. This is a cellular network address, typically assigned to mobile devices dynamically.`);
         } else if (infra.type === 'residential') {
             parts.push(`This IP (${data.query}) is a residential connection from **${infra.provider}** in **${data.city}, ${data.country}**. This suggests a home user or small office environment.`);
         } else {
             parts.push(`This IP (${data.query}) is operated by **${infra.provider}** in **${data.city}, ${data.country}** (ASN: ${data.as || 'N/A'}).`);
         }
 
-        // Proxy/VPN detection
-        if (data.proxy) {
-            parts.push(`\n🛡️ **Anonymization Detected:** This IP is flagged as a proxy or VPN exit node. The true origin of traffic through this IP may be obfuscated.`);
+        // Tor, VPN or proxy
+        if (data.anonymityTags?.length > 0) {
+            parts.push(`\n🛡️ **Anonymization Detected:** ${describeAnonymity(data.anonymityTags)}`);
         }
 
         // Risk assessment
@@ -258,6 +254,11 @@ const AIInvestigator = (() => {
         return parts.join('\n');
     }
 
+    // Escapes the text first, then turns **bold** and line breaks into HTML
+    function formatMessage(text) {
+        return escapeHTML(text).replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>');
+    }
+
     function addMessage(role, text) {
         const body = chatBody();
         const welcome = body.querySelector('.ai-welcome-msg');
@@ -269,13 +270,10 @@ const AIInvestigator = (() => {
         msgDiv.className = `ai-msg ${role}`;
 
         const avatar = role === 'assistant' ? 'AI' : 'YOU';
-        // Convert **bold** markdown to <strong> tags
-        const formatted = text.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>');
-
         msgDiv.innerHTML = `
             <div class="ai-msg-avatar">${avatar}</div>
             <div class="ai-msg-content">
-                <p>${formatted}</p>
+                <p>${formatMessage(text)}</p>
                 <span class="ai-msg-time">${time}</span>
             </div>`;
         body.appendChild(msgDiv);
@@ -302,6 +300,7 @@ const AIInvestigator = (() => {
     }
 
     async function onInvestigationComplete(data, risk, tlsCert) {
+        const analysisId = ++latestAnalysis;
         investigationContext = { data, risk, tlsCert };
         
         // Expand AI panel if collapsed
@@ -318,6 +317,7 @@ const AIInvestigator = (() => {
         await new Promise(r => setTimeout(r, 1200));
         hideTyping();
 
+        if (analysisId !== latestAnalysis) return; // cleared or replaced while "typing"
         const analysis = generateAnalysis(data, risk, tlsCert);
         addMessage('assistant', analysis);
     }
@@ -357,7 +357,7 @@ const AIInvestigator = (() => {
             return `The threat level is **${risk.level}** (${risk.score}/100). ${risk.reasons.length ? 'Flags: ' + risk.reasons.join(', ') + '.' : 'No significant threats detected.'}`;
         }
         if (q.includes('vpn') || q.includes('proxy') || q.includes('tor')) {
-            return data.proxy ? '🛡️ Yes, this IP is flagged as a **proxy/VPN** exit node. Traffic origin may be masked.' : 'No proxy or VPN indicators were detected for this IP.';
+            return describeAnonymity(data.anonymityTags);
         }
         if (q.includes('tls') || q.includes('ssl') || q.includes('cert') || q.includes('https')) {
             if (!tlsCert) return 'No TLS certificate data available. Certificates are only checked for domain lookups.';
@@ -367,7 +367,7 @@ const AIInvestigator = (() => {
             return `📍 The target is geolocated to **${data.city}, ${data.regionName}, ${data.country}**. Timezone: ${data.timezone}.`;
         }
         if (q.includes('cloud') || q.includes('hosting') || q.includes('datacenter') || q.includes('data center')) {
-            const infra = classifyInfrastructure(data.isp, data.org, data.hosting, data.mobile);
+            const infra = classifyInfrastructure(data.isp, data.org, data.hosting);
             return `Infrastructure type: **${infra.type}** (Provider: **${infra.provider}**). ${data.hosting ? 'This is confirmed as a hosting/data center IP.' : 'This does not appear to be a hosting IP.'}`;
         }
         if (q.includes('summary') || q.includes('report') || q.includes('analyze') || q.includes('full')) {
@@ -381,6 +381,7 @@ const AIInvestigator = (() => {
     }
 
     function clear() {
+        latestAnalysis++;
         investigationContext = null;
         const body = chatBody();
         if (body) {
@@ -397,5 +398,5 @@ const AIInvestigator = (() => {
         }
     }
 
-    return { onInvestigationComplete, handleUserQuery, addMessage, clear };
+    return { onInvestigationComplete, handleUserQuery, addMessage, formatMessage, clear };
 })();

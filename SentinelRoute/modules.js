@@ -4,7 +4,19 @@
 
 // ─────────── TLS / SSL Certificate Inspector ───────────
 const TLSInspector = (() => {
+    const CERTIFICATE_API = 'https://networkcalc.com/api/security/certificate/';
+    const REQUEST_TIMEOUT_MS = 20000;
+    const EXPIRY_WARNING_DAYS = 14;
+    const MS_PER_DAY = 1000 * 60 * 60 * 24;
+    const MAX_NAMES_SHOWN = 10;
+
+    const LOOKUP_ERRORS = {
+        HOST_NOT_RESOLVED: 'This domain could not be found',
+        TIMEOUT: 'The website did not answer in time'
+    };
+
     let cachedCert = null;
+    let latestRequest = 0;
 
     function isDomain(input) {
         const domainRegex = /^(?!:\/\/)([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}$/;
@@ -12,136 +24,150 @@ const TLSInspector = (() => {
         return domainRegex.test(input.trim()) && !ipRegex.test(input.trim());
     }
 
-    async function fetchCertificate(domain) {
+    // Names inside a certificate are chosen by whoever made it, so never trust them as HTML.
+    function escapeHTML(value) {
+        const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+        return String(value ?? '').replace(/[&<>"']/g, (char) => entities[char]);
+    }
+
+    function nameMatches(name, domain) {
+        const pattern = name.toLowerCase();
+        const host = domain.toLowerCase();
+        if (!pattern.startsWith('*.')) return pattern === host;
+        return host.split('.').slice(1).join('.') === pattern.slice(2);
+    }
+
+    function findProblem({ names, domain, subject, issuer, daysLeft, notBefore, now }) {
+        if (daysLeft === null) return 'The certificate has no readable expiry date';
+        if (daysLeft < 0) return `Expired ${Math.abs(daysLeft)} days ago`;
+        if (notBefore && notBefore > now) return 'Not valid yet';
+        if (!names.some((name) => nameMatches(name, domain))) return 'Issued for a different website';
+        if (issuer && issuer === subject) return 'Self-signed, not from a certificate authority';
+        return null;
+    }
+
+    async function requestCertificate(domain) {
+        const res = await fetch(CERTIFICATE_API + encodeURIComponent(domain), {
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (data.status !== 'OK' || !data.certificate) {
+            throw new Error(LOOKUP_ERRORS[data.status] || `Certificate lookup failed (${data.status || res.status})`);
+        }
+        return data.certificate;
+    }
+
+    async function fetchCertificate(input) {
+        const domain = input.trim();
+        const request = ++latestRequest;
         const tlsSection = document.getElementById('tls-section');
         const tlsBody = document.getElementById('tls-body');
-        
+
         tlsSection.style.display = 'block';
         tlsBody.innerHTML = `
             <div class="intel-placeholder">
                 <div class="ai-typing-indicator"><span></span><span></span><span></span></div>
-                <p>Analyzing TLS certificate…</p>
+                <p>Reading TLS certificate…</p>
             </div>`;
 
         try {
-            const res = await fetch(`https://api.ssllabs.com/api/v3/analyze?host=${encodeURIComponent(domain)}&fromCache=on&maxAge=24`);
-            if (!res.ok) throw new Error(`SSL Labs API error: ${res.status}`);
-            const data = await res.json();
-
-            // SSL Labs may still be processing
-            if (data.status === 'IN_PROGRESS' || data.status === 'DNS') {
-                tlsBody.innerHTML = `
-                    <div class="intel-placeholder">
-                        <div class="ai-typing-indicator"><span></span><span></span><span></span></div>
-                        <p>SSL Labs is scanning… retrying in 15s</p>
-                    </div>`;
-                await new Promise(r => setTimeout(r, 15000));
-                return await fetchCertificate(domain);
-            }
-
-            if (data.status === 'ERROR') {
-                throw new Error(data.statusMessage || 'Certificate lookup failed');
-            }
-
-            const cert = parseCertData(data, domain);
+            const cert = parseCertificate(await requestCertificate(domain), domain);
+            if (request !== latestRequest) return null; // a newer lookup has started
             cachedCert = cert;
             renderTLS(cert);
             return cert;
-
         } catch (err) {
+            if (request !== latestRequest) return null;
             console.error('[TLS Inspector]', err);
             cachedCert = null;
+            const message = err.name === 'TimeoutError' ? LOOKUP_ERRORS.TIMEOUT : err.message;
             tlsBody.innerHTML = `
                 <div class="intel-group">
                     <div class="intel-row">
                         <span class="intel-key">Status</span>
-                        <span class="intel-val danger">⚠ ${err.message}</span>
-                    </div>
-                    <div class="intel-row" style="margin-top:8px;">
-                        <span class="intel-key" style="font-size:0.66rem;color:var(--text-dim)">Note: SSL Labs may be rate-limited or the domain may not support HTTPS.</span>
+                        <span class="intel-val danger">⚠ ${escapeHTML(message)}</span>
                     </div>
                 </div>`;
             return null;
         }
     }
 
-    function parseCertData(data, domain) {
-        const endpoint = data.endpoints?.[0] || {};
-        const grade = endpoint.grade || 'N/A';
-        const details = endpoint.details || {};
-        const certData = details.cert || {};
-        const protocol = details.protocols?.[details.protocols.length - 1] || {};
+    function parseCertificate(certificate, domain, now = new Date()) {
+        const toDate = (value) => {
+            const date = new Date(value);
+            return value && !Number.isNaN(date.getTime()) ? date : null;
+        };
+        const notBefore = toDate(certificate.valid_from);
+        const notAfter = toDate(certificate.valid_to);
+        const daysLeft = notAfter ? Math.floor((notAfter - now) / MS_PER_DAY) : null;
+        const subject = certificate.issued_to || '';
+        const issuer = certificate.issued_by || '';
+        const altNames = (certificate.alternate_names || []).map((name) => name.replace(/^DNS:/, ''));
+        const names = altNames.length > 0 ? altNames : [subject];
 
-        const notBefore = certData.notBefore ? new Date(certData.notBefore) : null;
-        const notAfter = certData.notAfter ? new Date(certData.notAfter) : null;
-        const now = new Date();
-        const daysLeft = notAfter ? Math.ceil((notAfter - now) / (1000 * 60 * 60 * 24)) : null;
-
-        let status = 'secure';
-        if (daysLeft !== null && daysLeft < 0) status = 'error';
-        else if (daysLeft !== null && daysLeft < 30) status = 'warning';
-        else if (grade && !['A', 'A+', 'B'].includes(grade)) status = 'warning';
-        if (grade && ['F', 'T', 'M'].includes(grade)) status = 'error';
+        const problem = findProblem({ names, domain, subject, issuer, daysLeft, notBefore, now });
+        const expiresSoon = !problem && daysLeft < EXPIRY_WARNING_DAYS;
 
         return {
             domain,
-            issuer: certData.issuerSubject || certData.issuerLabel || 'Unknown',
+            subject: subject || domain,
+            issuer: issuer || 'Unknown',
             validFrom: notBefore ? notBefore.toLocaleDateString() : 'Unknown',
             expiration: notAfter ? notAfter.toLocaleDateString() : 'Unknown',
             daysLeft,
-            protocol: protocol.name ? `${protocol.name} ${protocol.version}` : 'Unknown',
-            grade,
-            status,
-            sans: certData.altNames || [],
-            subject: certData.commonNames?.[0] || domain
+            problem,
+            status: problem ? 'error' : expiresSoon ? 'warning' : 'secure',
+            sans: altNames
         };
     }
 
+    function renderNames(names) {
+        if (names.length === 0) return '';
+        const shown = names.slice(0, MAX_NAMES_SHOWN)
+            .map((name) => `<div class="tls-san-item">› ${escapeHTML(name)}</div>`).join('');
+        const more = names.length > MAX_NAMES_SHOWN
+            ? `<div class="tls-san-item" style="color:var(--text-dim)">…and ${names.length - MAX_NAMES_SHOWN} more</div>` : '';
+        return `<div class="intel-row" style="flex-direction:column;align-items:flex-start;gap:4px;">
+                <span class="intel-key">Covers (${names.length})</span>
+                <div class="tls-san-list">${shown}${more}</div>
+               </div>`;
+    }
+
     function renderTLS(cert) {
-        const tlsBody = document.getElementById('tls-body');
-        const gradeClass = ['A', 'A+'].includes(cert.grade) ? 'grade-a' :
-                           cert.grade === 'B' ? 'grade-b' :
-                           cert.grade === 'C' ? 'grade-c' : 'grade-low';
+        const statusLabel = { secure: '✓ VALID', warning: '⚠ EXPIRES SOON', error: '✕ PROBLEM FOUND' }[cert.status];
+        const row = (key, value, cls = '') =>
+            `<div class="intel-row"><span class="intel-key">${key}</span><span class="intel-val ${cls}">${escapeHTML(value)}</span></div>`;
 
-        const statusLabel = cert.status === 'secure' ? '✓ SECURE' :
-                            cert.status === 'warning' ? '⚠ WARNING' : '✕ INSECURE';
-
-        const expiryNote = cert.daysLeft !== null && cert.daysLeft < 30 && cert.daysLeft >= 0
-            ? `<div class="intel-row"><span class="intel-key">⚠ Expiry Warning</span><span class="intel-val danger">Expires in ${cert.daysLeft} days</span></div>`
-            : cert.daysLeft !== null && cert.daysLeft < 0
-            ? `<div class="intel-row"><span class="intel-key">✕ EXPIRED</span><span class="intel-val danger">Expired ${Math.abs(cert.daysLeft)} days ago</span></div>`
-            : '';
-
-        const sansHTML = cert.sans.length > 0
-            ? `<div class="intel-row" style="flex-direction:column;align-items:flex-start;gap:4px;">
-                <span class="intel-key">SANs (${cert.sans.length})</span>
-                <div class="tls-san-list">${cert.sans.slice(0, 10).map(s => `<div class="tls-san-item">› ${s}</div>`).join('')}${cert.sans.length > 10 ? `<div class="tls-san-item" style="color:var(--text-dim)">…and ${cert.sans.length - 10} more</div>` : ''}</div>
-               </div>` : '';
-
-        tlsBody.innerHTML = `
+        document.getElementById('tls-body').innerHTML = `
             <div class="intel-group" style="animation-delay:0s">
-                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
-                    <span class="tls-badge ${cert.status}">${statusLabel}</span>
-                    <span class="tls-grade ${gradeClass}">${cert.grade}</span>
-                </div>
-                <div class="intel-row"><span class="intel-key">Subject</span><span class="intel-val highlight">${cert.subject}</span></div>
-                <div class="intel-row"><span class="intel-key">Issuer</span><span class="intel-val">${cert.issuer}</span></div>
-                <div class="intel-row"><span class="intel-key">Valid From</span><span class="intel-val">${cert.validFrom}</span></div>
-                <div class="intel-row"><span class="intel-key">Expires</span><span class="intel-val">${cert.expiration}</span></div>
-                ${expiryNote}
-                <div class="intel-row"><span class="intel-key">Protocol</span><span class="intel-val">${cert.protocol}</span></div>
-                ${sansHTML}
+                <div style="margin-bottom:12px;"><span class="tls-badge ${cert.status}">${statusLabel}</span></div>
+                ${cert.problem ? row('Problem', cert.problem, 'danger') : ''}
+                ${row('Issued To', cert.subject, 'highlight')}
+                ${row('Issuer', cert.issuer)}
+                ${row('Valid From', cert.validFrom)}
+                ${row('Expires', cert.expiration)}
+                ${cert.problem ? '' : row('Days Left', cert.daysLeft, cert.status === 'warning' ? 'danger' : '')}
+                ${renderNames(cert.sans)}
             </div>`;
     }
 
     function getCachedCert() { return cachedCert; }
     function clear() {
+        latestRequest++;
         cachedCert = null;
         const s = document.getElementById('tls-section');
         if (s) s.style.display = 'none';
     }
 
-    return { isDomain, fetchCertificate, getCachedCert, clear };
+    // One plain sentence for the Investigator chat
+    function describe(cert) {
+        const issuer = escapeHTML(cert.issuer);
+        if (cert.status === 'error') return `🚨 The TLS certificate has a problem: **${escapeHTML(cert.problem)}**. Issuer: ${issuer}.`;
+        if (cert.status === 'warning') return `⚠️ The TLS certificate expires in **${cert.daysLeft} days**. Issuer: ${issuer}.`;
+        return `The TLS certificate is **valid**, issued by **${issuer}**, and expires on ${cert.expiration} (${cert.daysLeft} days left).`;
+    }
+
+    return { isDomain, fetchCertificate, parseCertificate, describe, getCachedCert, clear };
 })();
 
 
@@ -226,17 +252,7 @@ const AIInvestigator = (() => {
         // TLS analysis
         if (tlsCert) {
             parts.push(`\n🔒 **TLS Security:**`);
-            if (tlsCert.status === 'secure') {
-                parts.push(`The TLS certificate is **valid** (Grade: ${tlsCert.grade}), issued by **${tlsCert.issuer}**, expiring ${tlsCert.expiration}. Protocol: ${tlsCert.protocol}.`);
-            } else if (tlsCert.status === 'warning') {
-                if (tlsCert.daysLeft !== null && tlsCert.daysLeft < 30) {
-                    parts.push(`⚠️ The TLS certificate expires in **${tlsCert.daysLeft} days**! Immediate renewal is recommended. Issuer: ${tlsCert.issuer}. Grade: ${tlsCert.grade}.`);
-                } else {
-                    parts.push(`The certificate has a grade of **${tlsCert.grade}**, which indicates room for improvement. Issuer: ${tlsCert.issuer}.`);
-                }
-            } else {
-                parts.push(`🚨 The TLS certificate is **invalid or expired**. Grade: ${tlsCert.grade}. This is a significant security concern.`);
-            }
+            parts.push(TLSInspector.describe(tlsCert));
         }
 
         return parts.join('\n');
@@ -344,8 +360,8 @@ const AIInvestigator = (() => {
             return data.proxy ? '🛡️ Yes, this IP is flagged as a **proxy/VPN** exit node. Traffic origin may be masked.' : 'No proxy or VPN indicators were detected for this IP.';
         }
         if (q.includes('tls') || q.includes('ssl') || q.includes('cert') || q.includes('https')) {
-            if (!tlsCert) return 'No TLS certificate data available. TLS inspection is only performed for domain lookups.';
-            return `🔒 TLS Grade: **${tlsCert.grade}** | Issuer: **${tlsCert.issuer}** | Expires: **${tlsCert.expiration}** | Protocol: **${tlsCert.protocol}** | Status: **${tlsCert.status}**.`;
+            if (!tlsCert) return 'No TLS certificate data available. Certificates are only checked for domain lookups.';
+            return `🔒 ${TLSInspector.describe(tlsCert)}`;
         }
         if (q.includes('location') || q.includes('where') || q.includes('country') || q.includes('city')) {
             return `📍 The target is geolocated to **${data.city}, ${data.regionName}, ${data.country}**. Timezone: ${data.timezone}.`;

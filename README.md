@@ -20,24 +20,16 @@
   <a href="#known-limits">Known limits</a>
 </p>
 
-A lookup of `8.8.8.8`, Google's public DNS server (the app's own name on screen is *Sentinel Route*):
+![A lookup of github.com: location and network owner on the left, a dark map with the route in the middle, and the Investigator's explanation on the right](docs/dashboard.png)
 
-<table>
-  <tr>
-    <td width="47%" valign="top"><img src="docs/target-intelligence.png" alt="Target Intelligence panel for 8.8.8.8: location, provider, network number and a risk score of 45 out of 100" /></td>
-    <td width="53%" valign="top"><img src="docs/investigator.png" alt="Investigator panel explaining in plain words who owns the address and why it was flagged" /></td>
-  </tr>
-  <tr>
-    <td align="center"><sub><b>Target Intelligence:</b> location, network owner and risk flags</sub></td>
-    <td align="center"><sub><b>Investigator:</b> the same findings in plain words</sub></td>
-  </tr>
-</table>
+<p align="center"><sub>A lookup of <code>github.com</code>. The app's own name on screen is <b>Sentinel Route</b>.</sub></p>
 
 ## Features
 
 | Feature | What you get |
 |---|---|
 | **IP and domain lookup** | Country, city, time zone, coordinates, provider, organisation and network number (ASN) |
+| **TLS certificate check** | Who issued it, when it expires, which names it covers, and problems such as an expired or self-signed certificate |
 | **Risk score** | 0 to 100, with every reason listed, so you can see why |
 | **Investigator chat** | Explains the result and answers questions such as "who owns this?" or "is it a VPN?" |
 | **Route view** | An animated path from you to the target, with distance (the hops are simulated) |
@@ -62,17 +54,26 @@ estimates it from your IP address.
 ```mermaid
 flowchart LR
     A["IP or domain"] --> B["ip-api.com<br/>location and network"]
+    A --> H["networkcalc.com<br/>TLS certificate"]
     B --> C["Risk rules"]
     B --> D["Distance and<br/>simulated route"]
     C --> E["Dashboard"]
     D --> E
     C --> F["Investigator<br/>explanation"]
+    H --> E
+    H --> F
     F --> E
     E --> G["JSON or text export"]
 ```
 
-There is no server of its own. The browser asks [ip-api.com](http://ip-api.com) directly and does the rest
-on your computer.
+There is no server of its own. The browser asks three free services directly and does the rest on your
+computer. None of them needs a key:
+
+| Service | Used for |
+|---|---|
+| [ip-api.com](http://ip-api.com) | Location, network owner, proxy and data centre flags |
+| [networkcalc.com](https://networkcalc.com) | TLS certificate details |
+| [OpenStreetMap](https://www.openstreetmap.org/copyright) | Map background, darkened to match the theme |
 
 The Investigator is **rule-based**. It matches the network against 15 known cloud providers and fills in
 prepared explanations. It does not call a language model.
@@ -97,12 +98,19 @@ prepared explanations. It does not call a language model.
 
 - **The route is simulated.** A browser cannot run a real traceroute. The hops, their addresses and the
   latency are estimates for display.
-- **The map background needs a key.** CARTO now asks for an API key, so its tiles show an "API key required"
-  mark. Markers and the route line still work.
-- **TLS certificate details do not load.** SSL Labs does not accept requests sent directly from a web page.
+- **The certificate check is a basic one.** It reads the dates, the names and the issuer. It does not verify
+  the full chain of trust or grade the server's encryption.
 - **It cannot be hosted on an HTTPS site as it is.** The free ip-api.com service is HTTP only, and browsers
   block that from a secure page. Run it locally.
 - **Locations are approximate**, as with every IP database.
+
+## Tests
+
+With Node.js 20 or newer, from the repository folder:
+
+```bash
+node --test
+```
 
 ## Project structure
 
@@ -112,13 +120,13 @@ SentinelRoute/
 ├── style.css     Dark theme
 ├── app.js        Lookup, map, risk score, route and export
 └── modules.js    TLS inspector and Investigator
-docs/             Pictures used on this page
+tests/            Tests for the certificate check
+docs/             Picture used on this page
 ```
 
 ## Next steps
 
-- [ ] Use map tiles that need no key
-- [ ] Add a small backend for TLS details, HTTPS hosting and a real traceroute
+- [ ] Add a small backend for HTTPS hosting and a real traceroute
 - [ ] Automated tests for the risk rules
 
 ## Responsible use

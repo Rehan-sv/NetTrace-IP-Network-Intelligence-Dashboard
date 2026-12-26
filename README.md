@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>Type an IP address or a domain. See where it is, who runs it and what looks unusual.</b><br />
-  A network investigation dashboard that runs in your browser, with no build step and no API key.
+  A network investigation dashboard that runs in your browser, with nothing to install or build.
 </p>
 
 <p align="center">
@@ -128,7 +128,7 @@ investigate.
 
 ## Author
 
-**Rehan SV**, Computer Science and Engineering, Amrita Vishwa Vidyapeetham
+**Rehan SV**, Computer Science and Engineering, Amrita Vishwa Vidyapeetham<br />
 [GitHub](https://github.com/Rehan-sv) · [LinkedIn](https://www.linkedin.com/in/rehan-sv/)
 
 Found a problem or have an idea? [Open an issue](https://github.com/Rehan-sv/NetTrace-IP-Network-Intelligence-Dashboard/issues).
